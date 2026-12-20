@@ -26,7 +26,31 @@ frame ──► 1. motion (MOG2)  ──► 2. closed-loop contrast test ──�
 3. **Classification.** A padded crop around each survivor goes to YOLOv8: either stock COCO
    (bird, airplane, kite) or a drone-specific model.
 
+![The four stages on one frame](docs/pipeline_stages.png)
+
+*One frame, zoomed in on the flock. Motion finds 21 regions, including patches of
+moving cloud. After the contrast test, the 11 birds remain.*
+
+### The contrast test
+
+![A bird passes the contrast test and a moving cloud edge fails it](docs/contrast_test.png)
+
+A bird a few pixels wide still has a closed, solid outline with a clear brightness
+step across it. A moving cloud edge is a soft gradient: Canny finds no outline in it,
+so the motion region is dropped before YOLO ever sees it.
+
 How it got here, through six versions: [docs/HISTORY.md](docs/HISTORY.md).
+
+### How the modes compare
+
+![Objects reported per frame by three modes on the bird clip](docs/mode_comparison.png)
+
+On this clip, plain motion detection overcounts by up to 3x while the cloud drifts.
+Contrast-only holds steady at the true count on open sky. The motion-based modes
+lose birds after about 4 s, once the camera follows the flock and the birds stop
+moving relative to the frame. That trade-off is why the mode is a flag: use
+`contrast` for open sky or a tracking camera, and `motion-contrast` when trees or
+buildings are in view.
 
 ## Quick start
 

@@ -17,3 +17,7 @@ scripts, one per version.
 
 All of v1, v4, v5 and v6 survive as `--mode` options, so they can be compared on
 the same footage.
+
+The figures in the README are made with the pipeline itself on the demo clip:
+`docs/demo.gif`, `docs/pipeline_stages.png`, `docs/contrast_test.png` and
+`docs/mode_comparison.png`.
