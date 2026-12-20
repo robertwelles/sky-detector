@@ -9,4 +9,4 @@ jobs:
         with:
           python-version: "3.11"
       - run: pip install opencv-python-headless numpy pytest
-      - run: pytest -q
+      - run: python -m pytest -q
