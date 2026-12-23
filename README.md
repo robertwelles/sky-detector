@@ -155,3 +155,7 @@ tests/           synthetic-scene tests (pytest)
 ## Licence
 
 AGPL-3.0, to match Ultralytics, which this project imports. See [LICENSE](LICENSE).
+
+## Author
+
+[robertwelles](https://github.com/robertwelles)
