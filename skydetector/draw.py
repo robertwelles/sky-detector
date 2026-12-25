@@ -1,4 +1,4 @@
-"""Annotation helpers: boxes/contours with labels, and a stats panel."""
+"""Annotation helpers: boxes/contours with labels, flight paths, and a stats panel."""
 
 import time
 
@@ -25,11 +25,12 @@ def _color(det):
 
 
 def _label_text(det):
+    tag = f"#{det.track_id} " if det.track_id is not None else ""
     if det.label:
-        return f"{det.label.upper()} {det.label_conf:.0%}"
+        return f"{tag}{det.label.upper()} {det.label_conf:.0%}"
     if det.source == "track":
-        return f"TRACK #{det.track_id}"
-    return f"OBJECT {det.score:.0%}"
+        return f"{tag}SMALL"
+    return f"{tag}OBJECT {det.score:.0%}"
 
 
 def draw_detections(frame: np.ndarray, detections, debug: bool = False, labels: bool = True) -> np.ndarray:
@@ -56,6 +57,19 @@ def draw_detections(frame: np.ndarray, detections, debug: bool = False, labels: 
             cv2.putText(out, f"{d.source} area:{(x2 - x1) * (y2 - y1)}", (x1, y2 + m + 14),
                         FONT, scale * 0.8, color, 1, cv2.LINE_AA)
     return out
+
+
+def draw_paths(frame: np.ndarray, tracks) -> np.ndarray:
+    """Draw where each track has been, in place, brighter towards the present."""
+    thick = max(1, round(frame.shape[1] / 900))
+    for t in tracks:
+        color = np.array(COLORS.get(t.label, COLORS[None]), float)
+        pts = np.round(np.array(t.path) * 16).astype(int)
+        for i in range(1, len(pts)):
+            shade = 0.35 + 0.65 * i / len(pts)
+            cv2.line(frame, tuple(map(int, pts[i - 1])), tuple(map(int, pts[i])),
+                     tuple(color * shade), thick, cv2.LINE_AA, 4)
+    return frame
 
 
 def draw_panel(frame: np.ndarray, lines: list[str]) -> np.ndarray:

@@ -1,16 +1,23 @@
 """
 Stage 1: motion detection.
 
-Finds anything that moves between frames, using an MOG2 background model
-(or plain frame differencing). Cheap, catches objects only a few pixels wide,
-but also fires on swaying branches and drifting clouds, which is why later
+Finds anything that moves between frames. Cheap, catches objects only a few pixels
+wide, but also fires on swaying branches and drifting clouds, which is why later
 stages validate each region.
+
+  fixed camera    MOG2 background model (or plain frame differencing).
+  moving camera   Earlier frames are shifted to line up with the current one (see
+                  camera.py), then differenced. Whatever still differs moved on its
+                  own. MOG2 can't do this: it learns one background per pixel.
 """
 
+from collections import deque
 from dataclasses import dataclass
 
 import cv2
 import numpy as np
+
+from .camera import IDENTITY, compose
 
 
 @dataclass
@@ -32,6 +39,8 @@ SENSITIVITY_PRESETS = {
 
 class MotionDetector:
     WARMUP_FRAMES = 2
+    RELEARN_FRAMES = 10       # MOG2 frames needed after the camera stops
+    COMPARE_GAP = 3           # moving camera: compare with 3 and 6 frames ago
 
     def __init__(
         self,
@@ -75,6 +84,11 @@ class MotionDetector:
         """Forget the background model / previous frame."""
         self.prev_gray = None
         self.frames_seen = 0
+        self.recent = deque(maxlen=2 * self.COMPARE_GAP)   # (gray, transform to the latest frame)
+        self._reset_background()
+
+    def _reset_background(self):
+        self.bg_frames = 0
         self.bg_subtractor = (
             cv2.createBackgroundSubtractorMOG2(
                 history=self.history, varThreshold=self.var_threshold, detectShadows=False
@@ -83,12 +97,12 @@ class MotionDetector:
             else None
         )
 
-    def _mask(self, frame: np.ndarray) -> np.ndarray:
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+    def _mask(self, gray: np.ndarray) -> np.ndarray:
         gray = cv2.GaussianBlur(gray, (self.blur_size, self.blur_size), 0)
 
         if self.use_bg_sub:
             mask = self.bg_subtractor.apply(gray)
+            self.bg_frames += 1
         else:
             if self.prev_gray is None:
                 self.prev_gray = gray
@@ -96,21 +110,67 @@ class MotionDetector:
             delta = cv2.absdiff(self.prev_gray, gray)
             self.prev_gray = gray
             _, mask = cv2.threshold(delta, self.threshold, 255, cv2.THRESH_BINARY)
+        return self._clean(mask, self.dilate_iterations)
 
+    @staticmethod
+    def _clean(mask, dilate_iterations):
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-        mask = cv2.dilate(mask, kernel, iterations=self.dilate_iterations)
+        mask = cv2.dilate(mask, kernel, iterations=dilate_iterations)
         return cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
 
-    def detect(self, frame: np.ndarray) -> list[MotionRegion]:
-        """Return moving regions in this frame, largest first."""
-        mask = self._mask(frame)
-        self.last_mask = mask
+    def _aligned_mask(self, gray: np.ndarray) -> np.ndarray:
+        """
+        Pixels that differ from both 3 and 6 frames ago once those are aligned to
+        this frame. Requiring both leaves the object where it is now and removes
+        the ghost at each place it used to be.
+        """
+        if len(self.recent) < 2 * self.COMPARE_GAP:
+            return np.zeros_like(gray)
+        h, w = gray.shape
+        moved = None
+        for old, m in (self.recent[0], self.recent[self.COMPARE_GAP]):
+            aligned = cv2.warpAffine(old, m, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            inside = cv2.warpAffine(np.full_like(old, 255), m, (w, h), flags=cv2.INTER_NEAREST)
+            # Alignment is good to about a pixel, so allow one pixel's worth of
+            # brightness change wherever the background itself has an edge.
+            slope = cv2.morphologyEx(aligned, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+            diff = cv2.subtract(cv2.absdiff(gray, aligned), slope)
+            diff[cv2.erode(inside, np.ones((9, 9), np.uint8)) == 0] = 0
+            moved = diff if moved is None else cv2.min(moved, diff)
+        _, mask = cv2.threshold(moved, self.threshold, 255, cv2.THRESH_BINARY)
+        return self._clean(mask, self.dilate_iterations)
+
+    def detect(self, frame: np.ndarray, camera: np.ndarray | None = None,
+               moving: bool = False) -> list[MotionRegion]:
+        """
+        Return moving regions in this frame, largest first.
+
+        camera: transform from the previous frame to this one (see camera.CameraMotion).
+        moving: the camera is moving, so compare aligned frames instead of using MOG2.
+        """
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
         self.frames_seen += 1
+        aligned_mask = None
+        if camera is not None:
+            for item in self.recent:
+                item[1] = compose(camera, item[1])
+            soft = cv2.GaussianBlur(gray, (5, 5), 0)
+            relearning = self.use_bg_sub and self.frames_seen > self.RELEARN_FRAMES \
+                and self.bg_frames < self.RELEARN_FRAMES
+            if moving or relearning:
+                aligned_mask = self._aligned_mask(soft)
+            self.recent.append([soft, IDENTITY.copy()])
+
+        if moving and self.bg_frames:
+            self._reset_background()         # what MOG2 learned is no longer in place
+        mask = None if moving else self._mask(gray)
+        if aligned_mask is not None:
+            mask = aligned_mask
+        self.last_mask = mask
         if self.frames_seen <= self.WARMUP_FRAMES:
             return []  # MOG2 marks the whole first frame as foreground
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if self.dark_only else None
         regions = []
         for contour in contours:
             area = cv2.contourArea(contour)
