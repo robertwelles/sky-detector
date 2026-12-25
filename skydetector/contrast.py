@@ -58,6 +58,13 @@ def edge_mask(gray: np.ndarray, t: ContrastThresholds, dilate_kernel=_ELLIPSE3) 
     return cv2.morphologyEx(edges, cv2.MORPH_CLOSE, _ELLIPSE5)
 
 
+def _crop_around(image: np.ndarray, contour: np.ndarray, margin: int = 6):
+    """Cut out the contour's surroundings, so its masks don't have to be frame-sized."""
+    x, y, w, h = cv2.boundingRect(contour)
+    x1, y1 = max(0, x - margin), max(0, y - margin)
+    return image[y1:y + h + margin, x1:x + w + margin], contour - np.array([x1, y1], contour.dtype)
+
+
 def measure_contour(gray: np.ndarray, contour: np.ndarray):
     """Return (area, circularity, solidity, steepness) or None for degenerate contours."""
     area = cv2.contourArea(contour)
@@ -68,6 +75,7 @@ def measure_contour(gray: np.ndarray, contour: np.ndarray):
     hull_area = cv2.contourArea(cv2.convexHull(contour))
     solidity = area / hull_area if hull_area > 0 else 0.0
 
+    gray, contour = _crop_around(gray, contour)
     inside = np.zeros(gray.shape, np.uint8)
     cv2.drawContours(inside, [contour], -1, 255, -1)
     inner = gray[cv2.erode(inside, _ELLIPSE5) > 0]
@@ -143,9 +151,10 @@ class ContrastDetector:
             m = measure_contour(gray, c)
             if m is None or not _passes(m, self.t):
                 continue
-            outline = np.zeros(gray.shape, np.uint8)
-            cv2.drawContours(outline, [c], -1, 255, 2)
-            strength = cv2.mean(grad, mask=outline)[0]
+            grad_crop, c_crop = _crop_around(grad, c)
+            outline = np.zeros(grad_crop.shape, np.uint8)
+            cv2.drawContours(outline, [c_crop], -1, 255, 2)
+            strength = cv2.mean(grad_crop, mask=outline)[0]
             if strength < self.min_contrast:
                 continue
             x, y, w, h = cv2.boundingRect(c)

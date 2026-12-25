@@ -4,7 +4,8 @@ import cv2
 import numpy as np
 import pytest
 
-from skydetector import ContrastDetector, Pipeline, PersistenceTracker, validate_region
+from scenes import Scene, score
+from skydetector import ContrastDetector, Pipeline, Tracker, validate_region
 
 W, H = 640, 360
 
@@ -50,14 +51,72 @@ def test_pipeline_tracks_moving_bird(mode):
     assert hits >= 40
 
 
+BIRDS = [((60, 60), (4, 0.5)), ((500, 120), (-3, 0.8)), ((300, 230), (2, -0.8))]
+
+
+@pytest.mark.parametrize("trees", [True, False])
+@pytest.mark.parametrize("mode", ["motion-contrast", "hybrid"])
+@pytest.mark.parametrize("pan", [(0.4, 0), (4, 0.5)])    # (4, 0.5) keeps the first bird still in frame
+def test_moving_camera(mode, pan, trees):
+    recall, precision, ids = score(Pipeline(mode), Scene(BIRDS, pan, trees), 50)
+    assert recall >= 0.95 and precision >= 0.95
+    assert all(len(i) == 1 for i in ids)      # nobody changes ID
+
+
+def test_switches_back_when_camera_stops():
+    pan, still = Scene(BIRDS, (4, 0)), Scene(BIRDS, (0, 0))
+    p = Pipeline("motion-contrast")
+    for i in range(20):
+        p.process(pan.frame(i))
+    assert p.camera_moving
+    for i in range(45):
+        dets = p.process(still.frame(i))
+        if i > 10:     # the jump between scenes has left the comparison window
+            assert len(dets) <= 4
+    assert not p.camera_moving
+    assert len(dets) == 3
+
+
 def test_tracker_needs_persistence():
-    t = PersistenceTracker(persist_frames=3)
+    t = Tracker(confirm_frames=3)
     box = (10, 10, 20, 20)
-    assert t.update([(box, (15, 15))]) == []
-    assert t.update([(box, (17, 15))]) == []
-    assert len(t.update([(box, (19, 15))])) == 1
+    assert not t.update([(box, (15, 15))])[0].confirmed
+    assert not t.update([(box, (17, 15))])[0].confirmed
+    assert t.update([(box, (19, 15))])[0].confirmed
     # a one-frame flicker elsewhere is not confirmed
-    assert all(c[1] != (300, 300) for c in t.update([(box, (21, 15)), (box, (300, 300))]))
+    bird, flicker = t.update([(box, (21, 15)), (box, (300, 300))])
+    assert bird.confirmed and not flicker.confirmed
+
+
+def test_ids_survive_gaps_and_crossing():
+    t = Tracker()
+    first = {}
+    for i in range(60):
+        dets = []
+        for name, (x, y) in {"a": (100 + 5 * i, 100 + 2 * i), "b": (400 - 5 * i, 104 + 2 * i)}.items():
+            if not (name == "a" and 15 <= i < 20):     # "a" vanishes for 5 frames
+                dets.append((name, ((x - 5, y - 5, x + 5, y + 5), (x, y))))
+        for (name, _), track in zip(dets, t.update([d for _, d in dets])):
+            assert first.setdefault(name, track.id) == track.id
+    assert first["a"] != first["b"]
+
+
+def test_label_is_a_vote():
+    class Fake:
+        looks = 0
+
+        def classify_crop(self, frame, bbox):
+            self.looks += 1
+            return ("kite", 0.5) if self.looks == 1 else None if self.looks == 2 else ("bird", 0.8)
+
+    fake, p = Fake(), Pipeline("contrast")
+    p.classifier = fake
+    scene = Scene(BIRDS[:1])
+    for i in range(30):
+        dets = p.process(scene.frame(i))
+    assert dets[0].label == "bird"
+    assert 0.4 < dets[0].label_conf < 0.7     # the two bad looks count against it
+    assert fake.looks <= 7                    # not once per frame
 
 
 def test_bad_mode():
